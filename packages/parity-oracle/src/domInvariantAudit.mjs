@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { syncMirrorKitToRepo } from "./syncKit.mjs";
 
 function readIfExists(filePath) {
   try {
@@ -164,6 +165,74 @@ export function auditMirrorRepo(repoDir) {
     pass("ingest.source_naming", 'Standardized ingest source="extension" detected');
   } else {
     warn("ingest.source_naming", 'No explicit source="extension" label found');
+  }
+
+  // 8. Production security & standalone CI checks
+  const indexHtml = readIfExists(path.join(repoDir, "ui", "index.html"));
+  const hasInlineScript = /<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i.test(indexHtml);
+  if (!hasInlineScript) {
+    pass("security.no_inline_script", "ui/index.html has zero inline <script> tags (Drop CSP script-src 'self' safe)");
+  } else {
+    fail("security.no_inline_script", "Inline <script> detected in ui/index.html (blocked by Drop CSP script-src 'self')");
+  }
+
+  const serverJson = readIfExists(path.join(repoDir, "server.json"));
+  let secretTableLeak = [];
+  try {
+    const parsed = JSON.parse(serverJson || "{}");
+    const exposed = new Set([
+      ...Object.keys(parsed.tables || {}),
+      ...((parsed.public && parsed.public.collections) || []),
+    ]);
+    for (const bad of ["users", "ingest_tokens", "sync_requests", "sync_backlog"]) {
+      if (exposed.has(bad)) secretTableLeak.push(bad);
+    }
+    for (const k of exposed) {
+      if (k.endsWith("_settings")) secretTableLeak.push(k);
+    }
+  } catch {
+    secretTableLeak.push("invalid server.json");
+  }
+  if (secretTableLeak.length === 0) {
+    pass("security.server_json_secrets", "server.json exposes zero secret/auth/token/settings tables");
+  } else {
+    fail("security.server_json_secrets", `Sensitive tables exposed in server.json: ${secretTableLeak.join(", ")}`);
+  }
+
+  const hasXssSink = /\bdangerouslySetInnerHTML\b|\beval\s*\(|\bnew\s+Function\b/.test(uiText);
+  if (!hasXssSink) {
+    pass("security.no_xss_sinks", "Zero dangerouslySetInnerHTML/eval/new Function in ui/src");
+  } else {
+    fail("security.no_xss_sinks", "Unsafe DOM/JS sink detected in ui/src");
+  }
+
+  const hasCiWorkflow = fs.existsSync(path.join(repoDir, ".github", "workflows", "ci.yml"));
+  if (hasCiWorkflow) {
+    pass("ci.workflow_present", ".github/workflows/ci.yml present");
+  } else {
+    warn("ci.workflow_present", "Missing .github/workflows/ci.yml");
+  }
+
+  const hasDropBuild = fs.existsSync(path.join(repoDir, "drop", "build.sh"));
+  if (hasDropBuild) {
+    pass("drop.build_script", "drop/build.sh present");
+  } else {
+    warn("drop.build_script", "Missing drop/build.sh for Drop guest builds");
+  }
+
+  const kitCheck = syncMirrorKitToRepo(repoDir, { checkOnly: true });
+  if (kitCheck.ok) {
+    pass("kit.synced", "ui/src/kit and extension/src/kit byte-identical to pocketcontext-mirror-kit");
+  } else {
+    warn("kit.synced", `Shared kit drift or missing (${kitCheck.drifted.length} files): ${kitCheck.drifted.slice(0, 4).join(", ")}`);
+  }
+
+  const goMod = readIfExists(path.join(repoDir, "go.mod"));
+  const hasCoreV056 = /pocketcontext-core\s+v0\.5\.6/.test(goMod) && !/replace\s+github\.com\/pocketcontext-labs\/pocketcontext-core/.test(goMod);
+  if (hasCoreV056) {
+    pass("deps.core_version", "Pinned to pocketcontext-core v0.5.6 (no local replace)");
+  } else {
+    warn("deps.core_version", "Not pinned cleanly to pocketcontext-core v0.5.6");
   }
 
   const summary = {

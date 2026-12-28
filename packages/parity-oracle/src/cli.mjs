@@ -4,6 +4,7 @@ import { auditMirrorRepo } from "./domInvariantAudit.mjs";
 import { startDropLocalParityProxy } from "./dropLocalProxy.mjs";
 import { runMirrorUiOracle } from "./parityOracle.mjs";
 import { runLiveRecon } from "./recon.mjs";
+import { syncMirrorKitToRepo } from "./syncKit.mjs";
 import { validateLiveMirrorApp } from "./validateLiveApp.mjs";
 
 function parseArgs(argv) {
@@ -73,6 +74,21 @@ if (cmd === "audit-repo") {
     listenPort: Number(args.port || 18099),
   });
   console.log(`Drop-Parity proxy listening on ${proxy.url} -> ${args.upstream}`);
+} else if (cmd === "sync-kit") {
+  const checkOnly = Boolean(args.check);
+  if (args.dir) {
+    const res = syncMirrorKitToRepo(path.resolve(args.dir), { checkOnly });
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 1);
+  }
+  const root = path.resolve(args.root || path.join(process.cwd(), ".."));
+  const names = (args.repos || "pocketcontext-echo,pocketcontext-wire,pocketcontext-pulse,pocketcontext-mail")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const results = names.map((n) => syncMirrorKitToRepo(path.join(root, n), { checkOnly }));
+  console.log(JSON.stringify(results, null, 2));
+  process.exit(results.every((r) => r.ok) ? 0 : 1);
 } else if (cmd === "validate-app") {
   const routes = String(args.routes || "#/")
     .split(",")
