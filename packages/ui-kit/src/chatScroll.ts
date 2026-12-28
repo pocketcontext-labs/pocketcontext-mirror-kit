@@ -15,13 +15,20 @@ export function isNearBottom(el: HTMLElement | null, thresholdPx = 48): boolean 
   return el.scrollHeight - (el.scrollTop + el.clientHeight) <= thresholdPx;
 }
 
+export function scrollElementToContainerTop(container: HTMLElement, target: HTMLElement, offsetPx = 12): void {
+  const containerRect = container.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - offsetPx;
+  container.scrollTop = Math.max(0, nextTop);
+}
+
 export function attachBottomAnchor(
   container: HTMLElement,
-  opts?: { settleMs?: number; targetMessageId?: string },
+  opts?: { settleMs?: number; targetMessageId?: string; align?: "bottom" | "message-start" },
 ): () => void {
   const settleMs = opts?.settleMs ?? 800;
   const startedAt = Date.now();
-  let userScrolledUp = false;
+  let userScrolled = false;
 
   const anchor = () => {
     if (opts?.targetMessageId) {
@@ -29,18 +36,24 @@ export function attachBottomAnchor(
         `[data-message-id="${CSS.escape(opts.targetMessageId)}"]`,
       );
       if (target) {
-        target.scrollIntoView({ block: "center" });
+        if (opts.align === "message-start") {
+          scrollElementToContainerTop(container, target, 12);
+        } else {
+          target.scrollIntoView({ block: "center" });
+        }
         return;
       }
     }
-    if (!userScrolledUp) {
+    if (!userScrolled) {
       pinContainerToBottom(container);
     }
   };
 
   const onScroll = () => {
-    if (Date.now() - startedAt > 120 && !isNearBottom(container, 80)) {
-      userScrolledUp = true;
+    if (Date.now() - startedAt > 120) {
+      if (opts?.align === "message-start" || !isNearBottom(container, 80)) {
+        userScrolled = true;
+      }
     }
   };
   container.addEventListener("scroll", onScroll, { passive: true });
@@ -49,7 +62,7 @@ export function attachBottomAnchor(
   let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(() => {
-      if (Date.now() - startedAt <= settleMs) {
+      if (Date.now() - startedAt <= settleMs && !userScrolled) {
         anchor();
       }
     });
