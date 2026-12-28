@@ -111,11 +111,17 @@ export function auditMirrorRepo(repoDir) {
   }
 
   const appTsxPath = path.join(uiSrcDir, "App.tsx");
-  const appTsxLines = readIfExists(appTsxPath).split("\n").length;
+  const appTsxContent = readIfExists(appTsxPath);
+  const appTsxLines = appTsxContent.split("\n").length;
   if (appTsxLines <= 1200) {
     pass("ui.modularity", `ui/src/App.tsx is modular (${appTsxLines} lines)`);
   } else {
     warn("ui.modularity", `ui/src/App.tsx is a monolith (${appTsxLines} lines; recommended <= 1200 split into per-view modules)`);
+  }
+  if (appTsxContent.includes("<aside")) {
+    pass("ui.stock_left_sidebar", "Stock Apps collapsible left <aside> sidebar detected in ui/src/App.tsx");
+  } else {
+    fail("ui.stock_left_sidebar", "Missing Stock Apps left <aside> sidebar in ui/src/App.tsx");
   }
 
   // 5. Extension DOM test harness audit (FakeEl vs happy-dom/jsdom + real HTML fixtures)
