@@ -37,7 +37,7 @@ if (cmd === "audit-repo") {
   process.exit(report.ok ? 0 : 1);
 } else if (cmd === "audit-all") {
   const root = path.resolve(args.root || path.join(process.cwd(), ".."));
-  const names = (args.repos || "pocketcontext-echo,pocketcontext-wire,pocketcontext-pulse")
+  const names = (args.repos || "pocketcontext-echo,pocketcontext-wire,pocketcontext-pulse,pocketcontext-mail")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);

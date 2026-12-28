@@ -38,6 +38,7 @@ with phase("stage-2-parallel-build"):
                 "Requirements:\n"
                 "- Native Go migrations only (zero JSVM).\n"
                 "- Use pocketcontext-core/mirror RecordID, GenerateIngestToken, ExtensionOriginPolicy, CheckTextFieldLimits, NewLoopbackProxyTransport, CheckMemoryBudget.\n"
+                "- Embed built extension ZIP under extension/bundle/extension.zip, expose GET /api/<app>/extension.zip (require owner auth + public.go allowlist), record X-Extension-Version on /api/ingest/* (throttled in <app>_settings), and return workspace.info.extension metadata.\n"
                 "- Add dirty-data DB tests (orphaned rows, mixed-case natural_key, 90 KiB base64 payload, GOMEMLIMIT=140MiB).\n"
                 "- Run `go test -tags \"$(cat build-tags.txt)\" ./...` until 100% green."
             ),
@@ -47,7 +48,8 @@ with phase("stage-2-parallel-build"):
             prompt=(
                 f"Implement the Chrome MV3 extension in {target_dir}/extension following {spec_path} and {kit_dir}/packages/ext-kit.\n"
                 "Requirements:\n"
-                "- Use SerializedBatchQueue (Sync now drains to 0), safeRuntimeMessage, shouldSkipUnchangedThread, extractCleanTextWithEmoji, parseLocaleNumericDate, devHotReload (gated by DEV_HOT_RELOAD=1).\n"
+                "- Use SerializedBatchQueue (Sync now drains to 0), safeRuntimeMessage, shouldSkipUnchangedThread, extractCleanTextWithEmoji, parseLocaleNumericDate, buildIngestHeaders (sends X-Extension-Version), devHotReload (gated by DEV_HOT_RELOAD=1).\n"
+                "- Build both extension/dist and deterministic extension/bundle/extension.zip in extension/build.mjs (honoring EXTENSION_VERSION env).\n"
                 "- Test DOM extractors in Vitest with `happy-dom` against real/sanitized HTML fixtures (NEVER write FakeEl mocks).\n"
                 "- Run `pnpm typecheck && pnpm test && pnpm build` until 100% green."
             ),
@@ -58,7 +60,7 @@ with phase("stage-2-parallel-build"):
                 f"Implement the modular React UI in {target_dir}/ui following {spec_path} and {kit_dir}/packages/ui-kit.\n"
                 "Requirements:\n"
                 "- Split views into separate files (App.tsx <= 600 lines).\n"
-                "- Use BlobUrlCache (zero raw data: URI in <img>), HashRouter (Back/Forward + deep links), attachBottomAnchor, retryReadFetch, Stock Apps Help (?).\n"
+                "- Use BlobUrlCache (zero raw data: URI in <img>), HashRouter (Back/Forward + deep links), attachBottomAnchor, retryReadFetch, Stock Apps Help (?), and buildExtensionSetupPlan (Copy Agent Prompt + Download .zip + terminal one-liner + update banner).\n"
                 "- Run `pnpm typecheck && pnpm test && pnpm build` until 100% green."
             ),
         ),

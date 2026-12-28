@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import {
+  EXTENSION_VERSION_HEADER,
   SerializedBatchQueue,
+  buildIngestHeaders,
   derivePopupControls,
   extractCleanTextWithEmoji,
+  getExtensionVersion,
   parseLocaleNumericDate,
   safeRuntimeMessage,
   shouldSkipUnchangedThread,
@@ -147,5 +150,21 @@ describe("@pocketcontext/ext-kit", () => {
 
     stop();
     vi.useRealTimers();
+  });
+
+  it("attaches X-Extension-Version from chrome.runtime.getManifest to ingest headers", () => {
+    const fakeChrome = {
+      runtime: {
+        getManifest: () => ({ version: "0.8.0" }),
+      },
+    };
+    expect(getExtensionVersion(fakeChrome)).toBe("0.8.0");
+    expect(
+      buildIngestHeaders("X-Pulse-Ingest-Token", "pulse_ing_abc", { "Content-Type": "application/json" }, fakeChrome),
+    ).toEqual({
+      "Content-Type": "application/json",
+      "X-Pulse-Ingest-Token": "pulse_ing_abc",
+      [EXTENSION_VERSION_HEADER]: "0.8.0",
+    });
   });
 });
