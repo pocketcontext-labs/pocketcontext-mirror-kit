@@ -1,7 +1,7 @@
 /**
  * Shared client-side global search helpers for PocketContext Mirror UIs:
  * - Global Cmd+K / Ctrl+K keyboard shortcut registration
- * - XSS-safe highlight segment splitting (no dangerouslySetInnerHTML)
+ * - XSS-safe highlight segment splitting (plain text segments, no raw HTML injection)
  * - Local recent search history persistence
  */
 

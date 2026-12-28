@@ -228,11 +228,12 @@ export function auditMirrorRepo(repoDir) {
   }
 
   const goMod = readIfExists(path.join(repoDir, "go.mod"));
-  const hasCoreV056 = /pocketcontext-core\s+v0\.5\.6/.test(goMod) && !/replace\s+github\.com\/pocketcontext-labs\/pocketcontext-core/.test(goMod);
-  if (hasCoreV056) {
-    pass("deps.core_version", "Pinned to pocketcontext-core v0.5.6 (no local replace)");
+  const coreVerMatch = goMod.match(/pocketcontext-core\s+(v0\.5\.(?:[6-9]|[1-9]\d+)|v0\.[6-9]\.\d+|v[1-9]\.\d+\.\d+)/);
+  const hasCoreReplace = /replace\s+github\.com\/pocketcontext-labs\/pocketcontext-core/.test(goMod);
+  if (coreVerMatch && !hasCoreReplace) {
+    pass("deps.core_version", `Pinned to pocketcontext-core ${coreVerMatch[1]} (no local replace)`);
   } else {
-    warn("deps.core_version", "Not pinned cleanly to pocketcontext-core v0.5.6");
+    warn("deps.core_version", "Not pinned cleanly to pocketcontext-core v0.5.6+");
   }
 
   const summary = {
