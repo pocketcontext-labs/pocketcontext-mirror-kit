@@ -1,0 +1,15 @@
+{
+  "name": "@pocketcontext/parity-oracle",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "mirror-oracle": "./src/cli.mjs"
+  },
+  "scripts": {
+    "typecheck": "node --check src/cli.mjs src/recon.mjs src/dropLocalProxy.mjs src/parityOracle.mjs src/domInvariantAudit.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "playwright-core": "^1.52.0"
+  }
+}

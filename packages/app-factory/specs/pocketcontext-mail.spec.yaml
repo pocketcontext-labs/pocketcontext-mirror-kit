@@ -1,0 +1,132 @@
+# Product Contract for PocketContext Mail (Gmail Web Passive Memory Archive)
+schema_version: "1"
+
+identity:
+  app_id: "mail"
+  display_name: "PocketContext Mail"
+  command: "pocketcontext-mail"
+  module: "github.com/pocketcontext-labs/pocketcontext-mail"
+  repo_name: "pocketcontext-mail"
+  default_port: 8111
+  db_file: "mail.db"
+  config_file: "pocketcontext-mail.json"
+  env_prefix: "POCKETCONTEXT_MAIL"
+  local_key_header: "X-Mail-Local-Key"
+  ingest_token_header: "X-Mail-Ingest-Token"
+  ingest_token_prefix: "mail_ing_"
+  drop_build_tag: "mail_drop"
+
+source:
+  name: "Gmail Web"
+  origin: "https://mail.google.com"
+  match_patterns:
+    - "https://mail.google.com/*"
+  autopilot_archetype: "sidebar-dom-walker"
+  canonical_views:
+    - id: "inbox"
+      url: "https://mail.google.com/mail/u/0/#inbox"
+      description: "Primary thread list (subject, sender, snippet, timestamp, labels, starred, attachment icon)"
+    - id: "thread"
+      url: "https://mail.google.com/mail/u/0/#inbox/<thread_id>"
+      description: "Expanded email thread with chronologically stacked messages, sender/recipients, quoted text, attachments"
+    - id: "sent"
+      url: "https://mail.google.com/mail/u/0/#sent"
+      description: "Sent mail threads"
+    - id: "all"
+      url: "https://mail.google.com/mail/u/0/#all"
+      description: "All Mail including archived threads"
+
+invariants:
+  ingest_source_label: "extension"
+  no_safe_throttle: true
+  no_manual_refresh_button: true
+  no_unread_tracking_in_mirror: true
+  csp_blob_avatars_required: true
+  all_entities_hash_linkable: true
+  open_in_source_priority_refresh: true
+  contextual_help_required: true
+  zero_jsvm: true
+  max_app_tsx_lines: 600
+
+collections:
+  - name: "contacts"
+    natural_key: "email:<lowercase_email>"
+    fields:
+      - { name: "natural_key", type: "text", required: true, unique: true }
+      - { name: "email", type: "text" }
+      - { name: "display_name", type: "text" }
+      - { name: "domain", type: "text" }
+      - { name: "avatar_data", type: "text", max: 65536 }
+      - { name: "notes", type: "text", max: 16384 }
+      - { name: "thread_count", type: "number", int: true }
+      - { name: "last_seen_at", type: "text" }
+  - name: "threads"
+    natural_key: "gm:<thread_key>"
+    fields:
+      - { name: "natural_key", type: "text", required: true, unique: true }
+      - { name: "thread_key", type: "text" }
+      - { name: "subject", type: "text", max: 16384 }
+      - { name: "snippet", type: "text", max: 16384 }
+      - { name: "participants", type: "text", max: 16384 }
+      - { name: "labels_json", type: "text", max: 16384 }
+      - { name: "is_archived", type: "bool" }
+      - { name: "is_starred", type: "bool" }
+      - { name: "list_order", type: "number", int: true }
+      - { name: "message_count", type: "number", int: true }
+      - { name: "last_message_at", type: "text" }
+      - { name: "gmail_url", type: "text" }
+      - { name: "notes", type: "text", max: 16384 }
+  - name: "messages"
+    natural_key: "gm_msg:<thread_key>:<message_uid>"
+    fields:
+      - { name: "natural_key", type: "text", required: true, unique: true }
+      - { name: "thread_id", type: "text", required: true }
+      - { name: "message_uid", type: "text" }
+      - { name: "sender_email", type: "text" }
+      - { name: "sender_name", type: "text" }
+      - { name: "recipients_json", type: "text", max: 16384 }
+      - { name: "body", type: "text", max: 131072 }
+      - { name: "quoted_body", type: "text", max: 32768 }
+      - { name: "attachments_json", type: "text", max: 32768 }
+      - { name: "sent_at", type: "text" }
+      - { name: "is_from_me", type: "bool" }
+      - { name: "source", type: "text" }
+  - name: "ingest_runs"
+    natural_key: ""
+    fields:
+      - { name: "source", type: "text" }
+      - { name: "surface", type: "text" }
+      - { name: "items_received", type: "number", int: true }
+      - { name: "items_upserted", type: "number", int: true }
+      - { name: "items_skipped", type: "number", int: true }
+  - name: "ingest_tokens"
+    secret: true
+    fields:
+      - { name: "label", type: "text" }
+      - { name: "token_prefix", type: "text" }
+      - { name: "token_hash", type: "text", required: true, unique: true }
+      - { name: "last_used_at", type: "text" }
+      - { name: "revoked_at", type: "text" }
+  - name: "mail_settings"
+    secret: true
+    fields:
+      - { name: "key", type: "text", required: true, unique: true }
+      - { name: "value_json", type: "text", max: 65536 }
+
+routes:
+  ui:
+    - "#/"
+    - "#/threads"
+    - "#/threads/:id"
+    - "#/contacts"
+    - "#/contacts/:id"
+    - "#/search"
+    - "#/guide"
+  ingest:
+    - "POST /api/ingest/batch"
+    - "GET /api/ingest/ping"
+    - "HEAD /api/ingest/ping"
+    - "GET /api/ingest/enrichment-queue"
+    - "HEAD /api/ingest/enrichment-queue"
+    - "GET /api/ingest/sync-requests"
+    - "HEAD /api/ingest/sync-requests"
