@@ -5,11 +5,14 @@ import {
   SerializedBatchQueue,
   SpaDwellCaptureController,
   TabCaptureStateStore,
+  buildBackendUrl,
   buildIngestHeaders,
   createPageBridgeClient,
   derivePopupControls,
   extractCleanTextWithEmoji,
   getExtensionVersion,
+  normalizeBackendUrl,
+  openBackendTab,
   parseLocaleNumericDate,
   safeRuntimeMessage,
   shouldSkipUnchangedThread,
@@ -265,5 +268,101 @@ describe("@pocketcontext/ext-kit", () => {
     });
     const res = await client.request<undefined, { segments: number }>("get_transcript");
     expect(res).toEqual({ segments: 42 });
+  });
+
+  it("validates and normalizes backend URLs while rejecting unsafe schemes", () => {
+    expect(normalizeBackendUrl("https://echo.pocketcontext.store/")).toBe(
+      "https://echo.pocketcontext.store",
+    );
+    expect(normalizeBackendUrl("http://127.0.0.1:8110/")).toBe("http://127.0.0.1:8110");
+    expect(normalizeBackendUrl("127.0.0.1:8112")).toBe("http://127.0.0.1:8112");
+    expect(normalizeBackendUrl("wire.pocketcontext.store")).toBe("https://wire.pocketcontext.store");
+    expect(normalizeBackendUrl("javascript:alert(1)")).toBe("");
+    expect(normalizeBackendUrl("chrome://extensions")).toBe("");
+    expect(normalizeBackendUrl("file:///etc/passwd")).toBe("");
+    expect(normalizeBackendUrl("data:text/html,hi")).toBe("");
+    expect(normalizeBackendUrl("")).toBe("");
+
+    expect(buildBackendUrl("https://tape.pocketcontext.store/")).toBe(
+      "https://tape.pocketcontext.store/",
+    );
+    expect(buildBackendUrl("https://tape.pocketcontext.store", "#/videos/abc")).toBe(
+      "https://tape.pocketcontext.store/#/videos/abc",
+    );
+    expect(buildBackendUrl("javascript:alert(1)", "#/videos/abc")).toBe("");
+  });
+
+  it("focuses an existing same-origin tab (respecting localhost ports) before creating a new tab", async () => {
+    const updatedTabs: Array<{ id: number; props: Record<string, unknown> }> = [];
+    const focusedWindows: number[] = [];
+    const createdTabs: Array<Record<string, unknown>> = [];
+
+    const tabsApi = {
+      async query(q: { currentWindow?: boolean }) {
+        if (q.currentWindow) {
+          return [
+            { id: 10, url: "http://127.0.0.1:8108/#/feed", windowId: 1 },
+            { id: 11, url: "http://127.0.0.1:8110/#/chats", windowId: 1 },
+          ];
+        }
+        return [
+          { id: 10, url: "http://127.0.0.1:8108/#/feed", windowId: 1 },
+          { id: 11, url: "http://127.0.0.1:8110/#/chats", windowId: 1 },
+          { id: 22, url: "https://mail.pocketcontext.store/#/inbox", windowId: 2 },
+        ];
+      },
+      async update(id: number, props: Record<string, unknown>) {
+        updatedTabs.push({ id, props });
+      },
+      async create(props: Record<string, unknown>) {
+        createdTabs.push(props);
+      },
+    };
+    const windowsApi = {
+      async update(id: number) {
+        focusedWindows.push(id);
+      },
+    };
+
+    // Exact port match in current window -> focuses tab 11 (8110), NOT tab 10 (8108).
+    const r1 = await openBackendTab("http://127.0.0.1:8110", { tabsApi, windowsApi });
+    expect(r1).toEqual({ ok: true, url: "http://127.0.0.1:8110/", action: "focused", tabId: 11 });
+    expect(updatedTabs).toEqual([{ id: 11, props: { active: true } }]);
+    expect(focusedWindows).toEqual([1]);
+
+    // Match in another window -> focuses tab 22 and window 2.
+    const r2 = await openBackendTab("https://mail.pocketcontext.store/", { tabsApi, windowsApi });
+    expect(r2).toEqual({
+      ok: true,
+      url: "https://mail.pocketcontext.store/",
+      action: "focused",
+      tabId: 22,
+    });
+    expect(focusedWindows).toEqual([1, 2]);
+
+    // forceNewTab -> creates a new tab even though tab 11 exists.
+    const r3 = await openBackendTab("http://127.0.0.1:8110", {
+      tabsApi,
+      windowsApi,
+      forceNewTab: true,
+    });
+    expect(r3).toEqual({ ok: true, url: "http://127.0.0.1:8110/", action: "created" });
+
+    // No existing tab for 8112 -> creates new tab.
+    const r4 = await openBackendTab("http://127.0.0.1:8112", { tabsApi, windowsApi });
+    expect(r4).toEqual({ ok: true, url: "http://127.0.0.1:8112/", action: "created" });
+
+    // Deep-link path defaults to creating a new tab so it does not clobber existing browsing.
+    const r5 = await openBackendTab("http://127.0.0.1:8110", {
+      path: "#/chats/123",
+      tabsApi,
+      windowsApi,
+    });
+    expect(r5).toEqual({ ok: true, url: "http://127.0.0.1:8110/#/chats/123", action: "created" });
+    expect(createdTabs).toHaveLength(3);
+
+    // Unsafe URL -> rejected.
+    const r6 = await openBackendTab("javascript:alert(1)", { tabsApi, windowsApi });
+    expect(r6).toEqual({ ok: false, url: "", action: "invalid" });
   });
 });

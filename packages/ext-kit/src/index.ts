@@ -8,3 +8,4 @@ export * from "./extensionMeta";
 export * from "./spaDwellCapture";
 export * from "./tabCaptureState";
 export * from "./pageBridge";
+export * from "./backendLauncher";
