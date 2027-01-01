@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -35,8 +35,10 @@ async function waitForHttp(url, timeoutMs = 15_000) {
  * Builds (into a scratch binary path so git stays clean), launches a
  * PocketContext mirror binary on an isolated scratch SQLite DB, wraps it in
  * `dropLocalProxy` (enforcing exact Drop CSP `img-src 'self' blob:`), signs
- * into the local single-owner session via PocketBase local login code,
- * optionally seeds synthetic ingest data, and runs `runMirrorUiOracle`.
+ * into the local single-owner session, enforces the canonical `token.create`
+ * `{ token, secret }` contract, optionally seeds synthetic ingest data, runs
+ * `runMirrorUiOracle` (including an interactive click on "Generate Ingest
+ * Token" when `#/connect` is present), and cleans up.
  */
 export async function validateLiveMirrorApp({
   repoDir,
@@ -46,6 +48,7 @@ export async function validateLiveMirrorApp({
   seedBatch,
   outDir,
   binaryPath,
+  checkInteractiveTokenCreate = true,
 }) {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pc-oracle-"));
   const dbPath = path.join(tmpRoot, "scratch.db");
@@ -63,10 +66,9 @@ export async function validateLiveMirrorApp({
   const appPort = await getFreePort();
   const appShort = path.basename(repoDir).replace(/^pocketcontext-/, "");
   const storageKey = `pocketcontext.${appShort}.reader.auth`;
+  const expectedPrefix = `${appShort}_ing_`;
   const testPassword = "oracle-synthetic-pass-123";
 
-  // Initialize an isolated scratch project with an explicit free port & synthetic password.
-  // Note: `init` starts the local background server automatically.
   execFileSync(binPath, ["--db", dbPath, "init", "--port", String(appPort), "--password-stdin"], {
     cwd: repoDir,
     env: { ...process.env, HOME: tmpRoot },
@@ -79,7 +81,6 @@ export async function validateLiveMirrorApp({
     const appBase = `http://127.0.0.1:${appPort}`;
     await waitForHttp(`${appBase}/api/bundle/instance`, 15_000);
 
-    // Authenticate directly against PocketBase local account to get JWT + record.
     const authRes = await fetch(`${appBase}/api/collections/users/auth-with-password`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -95,42 +96,44 @@ export async function validateLiveMirrorApp({
       tokenHeader,
     });
 
-    // Create a real revocable write-only ingest token via /api/<app>/write and
-    // seed synthetic realistic data THROUGH dropLocalProxy simulating a Chrome
-    // MV3 extension background fetch (`Origin: chrome-extension://oracle-e2e`).
-    let extensionOriginCheck = "skipped";
+    // Always verify canonical token.create `{ token, secret }` contract and
+    // chrome-extension:// origin policy on /api/ingest/ping.
+    const tokRes = await fetch(`${appBase}/api/${appShort}/write`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: authJson.token,
+      },
+      body: JSON.stringify({ op: "token.create", input: { label: "oracle-e2e" } }),
+    });
+    if (!tokRes.ok) {
+      throw new Error(`token.create failed: HTTP ${tokRes.status} ${(await tokRes.text()).slice(0, 200)}`);
+    }
+    const tokJson = await tokRes.json();
+    const ingestToken =
+      typeof tokJson.secret === "string" && tokJson.secret.trim()
+        ? tokJson.secret.trim()
+        : typeof tokJson.token_value === "string" && tokJson.token_value.trim()
+          ? tokJson.token_value.trim()
+          : "";
+    if (!ingestToken || !ingestToken.startsWith(expectedPrefix)) {
+      throw new Error(
+        `token.create contract mismatch: expected { token: {...}, secret: "${expectedPrefix}..." }, got ${JSON.stringify(tokJson).slice(0, 240)}`,
+      );
+    }
+
+    const pingRes = await fetch(`${proxy.url}/api/ingest/ping`, {
+      headers: {
+        Origin: "chrome-extension://oracle-e2e",
+        [tokenHeader]: ingestToken,
+      },
+    });
+    if (!pingRes.ok) {
+      throw new Error(`Extension /api/ingest/ping failed: HTTP ${pingRes.status}`);
+    }
+
+    let extensionOriginCheck = "pass";
     if (seedBatch) {
-      const tokRes = await fetch(`${appBase}/api/${appShort}/write`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: authJson.token,
-        },
-        body: JSON.stringify({ op: "token.create", input: { label: "oracle-e2e" } }),
-      });
-      if (!tokRes.ok) {
-        throw new Error(`token.create failed: HTTP ${tokRes.status} ${(await tokRes.text()).slice(0, 200)}`);
-      }
-      const tokJson = await tokRes.json();
-      const ingestToken =
-        (typeof tokJson.token_value === "string" && tokJson.token_value) ||
-        (typeof tokJson.token === "string" && tokJson.token) ||
-        (typeof tokJson.plaintext === "string" && tokJson.plaintext) ||
-        "";
-      if (!ingestToken) {
-        throw new Error(`token.create returned no plaintext token: ${JSON.stringify(tokJson).slice(0, 200)}`);
-      }
-
-      const pingRes = await fetch(`${proxy.url}/api/ingest/ping`, {
-        headers: {
-          Origin: "chrome-extension://oracle-e2e",
-          [tokenHeader]: ingestToken,
-        },
-      });
-      if (!pingRes.ok) {
-        throw new Error(`Extension /api/ingest/ping failed: HTTP ${pingRes.status}`);
-      }
-
       const seedRes = await fetch(`${proxy.url}/api/ingest/batch`, {
         method: "POST",
         headers: {
@@ -143,7 +146,6 @@ export async function validateLiveMirrorApp({
       if (!seedRes.ok) {
         throw new Error(`Seed ingest failed: HTTP ${seedRes.status} ${(await seedRes.text()).slice(0, 300)}`);
       }
-      extensionOriginCheck = "pass";
     }
 
     const oracleResult = await runMirrorUiOracle({
@@ -161,6 +163,26 @@ export async function validateLiveMirrorApp({
         await page.reload({ waitUntil: "networkidle", timeout: 20_000 });
         await page.waitForTimeout(400);
       },
+      interactiveChecks:
+        checkInteractiveTokenCreate && routes.some((r) => r.includes("/connect"))
+          ? async (page, { baseUrl }) => {
+              const errs = [];
+              await page.goto(`${baseUrl}/#/connect`, { waitUntil: "networkidle", timeout: 20_000 });
+              const btn = page
+                .locator("button")
+                .filter({ hasText: /generate.*token|new.*token|create.*token/i })
+                .first();
+              if ((await btn.count()) > 0) {
+                await btn.click();
+                await page.waitForTimeout(500);
+                const text = await page.evaluate(() => document.body?.innerText || "");
+                if (!text.includes(expectedPrefix)) {
+                  errs.push(`Interactive #/connect token.create click did not render "${expectedPrefix}..." secret in DOM`);
+                }
+              }
+              return errs;
+            }
+          : undefined,
     });
 
     return {
@@ -176,6 +198,8 @@ export async function validateLiveMirrorApp({
         brokenImgs: r.brokenImgs.length,
         dataUriImgs: r.dataUriImgs.length,
         svgLeaks: r.svgLeakMatches.length,
+        docOverflowPx: r.docOverflowPx,
+        strippedProseLists: r.strippedProseLists.length,
         textLength: r.textLength,
         screenshotPath: r.screenshotPath,
       })),

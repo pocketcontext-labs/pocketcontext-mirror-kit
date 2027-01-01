@@ -27,19 +27,18 @@ function listFilesRecursive(dir, exts) {
 
 /**
  * Static + Structural Contract Auditor for any PocketContext mirror repository
- * (Echo, Wire, Pulse, Mail, ...).
+ * (Echo, Wire, Pulse, Mail, Tape, ...).
  *
- * Checks every concrete failure class discovered in our forensic analysis of
- * Pulse, Wire, and Echo:
+ * Checks every concrete failure class discovered across our mirror fleet:
  *   1. `TextField.Max` limits on large/base64 columns in Go migrations.
  *   2. `dropsupervisor` `CloseIdleConnections()` on suspend/resume (prevents `Failed to fetch`).
  *   3. `origin_policy.go` vs `routes.go` parity (every `/api/ingest/*` route covered).
  *   4. `public.go` allowlist parity for `/api/ingest/*` routes.
- *   5. Drop CSP `img-src 'self' blob:` compliance in UI (`dataUriToBlobUrl` present, no raw `data:` `<img src>`).
- *   6. Extension DOM tests: flags hand-rolled `FakeEl` mocks vs real `happy-dom`/`jsdom` + HTML fixtures.
- *   7. Monolith guard: reports `App.tsx` and `dom.ts` LOC bloat.
- *   8. `source: "extension"` alignment & Stock Apps contextual Help `?` presence.
- *   9. Zero JSVM / goja check (`hooks_test.go`).
+ *   5. Read-only `/api/ingest/ping` (zero SQLite writes on health polls).
+ *   6. MCP binary media stripping (`*_data` excluded from MCP read responses) + parity tests + stdio `mcp`.
+ *   7. Drop CSP `img-src 'self' blob:` compliance, Stock Apps forest-green `#275d45` palette, Help (?), and view modularity.
+ *   8. Extension DOM tests (`happy-dom` + fixtures, no `FakeEl`) + embedded `extension.zip`.
+ *   9. Zero JSVM / XSS sinks / inline scripts / secret table leaks in `server.json`.
  */
 export function auditMirrorRepo(repoDir) {
   const name = path.basename(repoDir);
@@ -54,7 +53,6 @@ export function auditMirrorRepo(repoDir) {
   const migFiles = goFiles.filter((f) => path.basename(f).includes("migration"));
   const migText = migFiles.map(readIfExists).join("\n");
 
-  // Check TextField.Max for *_data / body fields across migrations (accounting for later alter migrations).
   const hasExplicitMaxFix = /tf\.Max\s*<\s*maxLen|Max:\s*(maxLen|\d{5,})/.test(migText);
   const hasDataCol = /Name:\s*"[a-z_]*_data"/.test(migText);
   if (!hasDataCol || hasExplicitMaxFix) {
@@ -94,7 +92,45 @@ export function auditMirrorRepo(repoDir) {
     fail("routes.origin_policy", `Missing in origin_policy.go (chrome-extension:// blocked on Drop!): ${missingInOrigin.join(", ")}`);
   }
 
-  // 4. UI CSP blob: check & Help (?) check & modularity check
+  // 3b. Read-only /api/ingest/ping check (prevents unnecessary SQLite/Litestream WAL writes)
+  if (routesText.includes("/api/ingest/ping")) {
+    const usesReadOnlyPing =
+      /AuthenticateIngestTokenReadOnly|AuthenticateReadOnly/.test(routesText) &&
+      (!routesText.includes("RecordExtensionVersion") || /RecordExtensionVersionReadOnly|RecordReadOnly/.test(routesText));
+    if (usesReadOnlyPing) {
+      pass("ingest.readonly_ping", "/api/ingest/ping uses zero-write read-only token & extension status helpers");
+    } else {
+      warn(
+        "ingest.readonly_ping",
+        "/api/ingest/ping may write to SQLite on GET/HEAD polls — use AuthenticateReadOnly + RecordReadOnly (see mirror.IngestTokenStore)",
+      );
+    }
+  }
+
+  // 3c. MCP binary media stripping + parity test + stdio CLI support
+  const mcpGoText = readIfExists(path.join(internalDir, "client", "mcp.go"));
+  const mcpParityTestPath = path.join(internalDir, "client", "mcp_parity_test.go");
+  const commandsGoText = readIfExists(path.join(internalDir, "client", "commands.go"));
+
+  if (mcpGoText) {
+    if (/StripBinaryMedia|stripMCPBinaryMedia|MarshalWithoutBinaryMedia/.test(mcpGoText)) {
+      pass("mcp.strip_binary_media", "MCP layer strips inline base64 *_data media before returning tool payloads");
+    } else {
+      warn("mcp.strip_binary_media", "internal/client/mcp.go does not strip base64 *_data blobs (use mirror.StripBinaryMedia to avoid flooding agent context)");
+    }
+  }
+
+  const hasParityTest = fs.existsSync(mcpParityTestPath);
+  const hasStdioMcp = /case\s+"mcp":/.test(commandsGoText);
+  if (hasParityTest && hasStdioMcp) {
+    pass("mcp.parity_and_stdio", "mcp_parity_test.go and local stdio `mcp` subcommand present");
+  } else if (hasParityTest) {
+    warn("mcp.parity_and_stdio", "mcp_parity_test.go present, but missing local stdio `case \"mcp\":` CLI subcommand in internal/client/commands.go");
+  } else {
+    warn("mcp.parity_and_stdio", "Missing internal/client/mcp_parity_test.go for UI/API/MCP parity verification");
+  }
+
+  // 4. UI CSP blob: check, Stock Apps palette check, Help (?) check & modularity checks
   const uiSrcDir = path.join(repoDir, "ui", "src");
   const uiFiles = listFilesRecursive(uiSrcDir, [".ts", ".tsx"]);
   const uiText = uiFiles.map(readIfExists).join("\n");
@@ -102,6 +138,23 @@ export function auditMirrorRepo(repoDir) {
     pass("ui.csp_blob_avatars", "CSP-safe dataUri -> blob: ObjectURL converter detected");
   } else {
     warn("ui.csp_blob_avatars", "No createObjectURL/blob: converter found in ui/src (verify no data: URIs render in <img>)");
+  }
+
+  const stylesCss =
+    readIfExists(path.join(uiSrcDir, "styles.css")) +
+    "\n" +
+    readIfExists(path.join(uiSrcDir, "kit", "stockTokens.css"));
+  const faviconSvg = readIfExists(path.join(uiSrcDir, "assets", "brand", "favicon.svg"));
+  const hasLightStockAccent = stylesCss.toLowerCase().includes("#275d45");
+  const hasDarkStockAccent = stylesCss.toLowerCase().includes("#4c9a76");
+  const faviconOk = !faviconSvg || faviconSvg.toLowerCase().includes("#275d45");
+  if (hasLightStockAccent && hasDarkStockAccent && faviconOk) {
+    pass("ui.stock_palette", "Stock Apps forest-green palette (#275d45 light / #4c9a76 dark) present in CSS and favicon");
+  } else {
+    warn(
+      "ui.stock_palette",
+      `Stock Apps palette drift (light#275d45=${hasLightStockAccent}, dark#4c9a76=${hasDarkStockAccent}, favicon#275d45=${faviconOk})`,
+    );
   }
 
   const hasHelp = fs.existsSync(path.join(uiSrcDir, "Help.tsx")) || uiText.includes("helpContent") || uiText.includes("PageExplainer");
@@ -119,6 +172,20 @@ export function auditMirrorRepo(repoDir) {
   } else {
     warn("ui.modularity", `ui/src/App.tsx is a monolith (${appTsxLines} lines; recommended <= 1200 split into per-view modules)`);
   }
+
+  const viewsDir = path.join(uiSrcDir, "views");
+  const oversizedViews = listFilesRecursive(viewsDir, [".tsx"])
+    .map((f) => ({ name: path.basename(f), lines: readIfExists(f).split("\n").length }))
+    .filter((v) => v.lines > 900);
+  if (oversizedViews.length === 0) {
+    pass("ui.view_modularity", "All ui/src/views/*.tsx modules are <= 900 lines");
+  } else {
+    warn(
+      "ui.view_modularity",
+      `Large view file(s) (> 900 lines; split into subcomponents): ${oversizedViews.map((v) => `${v.name} (${v.lines})`).join(", ")}`,
+    );
+  }
+
   if (appTsxContent.includes("<aside")) {
     pass("ui.stock_left_sidebar", "Stock Apps collapsible left <aside> sidebar detected in ui/src/App.tsx");
   } else {
@@ -133,14 +200,14 @@ export function auditMirrorRepo(repoDir) {
   const usesFakeEl = /\bclass\s+FakeEl\b|\bfunction\s+makeEl\b/.test(extTestText);
   const usesRealDomEnv = /happy-dom|jsdom/.test(extPkgText + extTestText);
   const fixturesDir = path.join(extDir, "src", "__fixtures__");
-  const fixtureCount = fs.existsSync(fixturesDir) ? listFilesRecursive(fixturesDir, [".html"]).length : 0;
+  const fixtureCount = fs.existsSync(fixturesDir) ? listFilesRecursive(fixturesDir, [".html", ".json"]).length : 0;
 
   if (usesRealDomEnv && !usesFakeEl) {
-    pass("ext.dom_test_env", `Real DOM test environment (happy-dom/jsdom), ${fixtureCount} HTML fixtures`);
+    pass("ext.dom_test_env", `Real DOM test environment (happy-dom/jsdom), ${fixtureCount} HTML/JSON fixtures`);
   } else {
     warn(
       "ext.dom_test_env",
-      `Extension tests use hand-rolled DOM stub (FakeEl=${usesFakeEl}, realDom=${usesRealDomEnv}, htmlFixtures=${fixtureCount}) — replace with happy-dom + sanitized real HTML fixtures`,
+      `Extension tests use hand-rolled DOM stub (FakeEl=${usesFakeEl}, realDom=${usesRealDomEnv}, fixtures=${fixtureCount}) — replace with happy-dom + sanitized real fixtures`,
     );
   }
 
@@ -149,6 +216,25 @@ export function auditMirrorRepo(repoDir) {
     pass("ext.dom_modularity", `extension/src/dom.ts size ok (${domTsLines} lines)`);
   } else {
     warn("ext.dom_modularity", `extension/src/dom.ts is large (${domTsLines} lines; split by surface/extractor)`);
+  }
+
+  // 5b. Embedded extension bundle & manifest semver check
+  const manifestRaw = readIfExists(path.join(extDir, "manifest.json"));
+  let manifestVersion = "";
+  try {
+    manifestVersion = String(JSON.parse(manifestRaw || "{}").version || "").trim();
+  } catch {
+    manifestVersion = "";
+  }
+  const embedGo = readIfExists(path.join(repoDir, "embed.go"));
+  const embedsExtZip = embedGo.includes("extension/bundle");
+  if (embedsExtZip && /^\d+\.\d+\.\d+$/.test(manifestVersion)) {
+    pass("extension.bundle_embedded", `embed.go embeds extension/bundle and manifest.json version=${manifestVersion}`);
+  } else {
+    warn(
+      "extension.bundle_embedded",
+      `Extension bundle embedding incomplete (embed.go=${embedsExtZip}, manifestVersion=${manifestVersion || "missing"})`,
+    );
   }
 
   // 6. Check UI automated tests presence
@@ -177,7 +263,7 @@ export function auditMirrorRepo(repoDir) {
   }
 
   const serverJson = readIfExists(path.join(repoDir, "server.json"));
-  let secretTableLeak = [];
+  const secretTableLeak = [];
   try {
     const parsed = JSON.parse(serverJson || "{}");
     const exposed = new Set([

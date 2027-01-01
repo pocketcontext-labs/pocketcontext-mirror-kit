@@ -11,8 +11,9 @@ export const DROP_READER_CSP =
 
 /**
  * Starts a local Loop 1 Drop-Parity proxy in front of a running PocketContext
- * app backend, plus optional dev hot-reload & extension error sink endpoints
- * (`/dev/build-id`, `/dev/ext-error`).
+ * app backend, plus dev hot-reload (`/dev/build-id`), extension error sink
+ * (`/dev/ext-error`), and Drop cold-resume fault injection
+ * (`/dev/trigger-cold-resume`) so `retryReadFetch` is verified in Loop 1.
  */
 export async function startDropLocalParityProxy({
   upstreamBaseUrl,
@@ -26,9 +27,11 @@ export async function startDropLocalParityProxy({
   ],
   listenPort = 0,
   buildId = String(Date.now()),
+  simulateColdResumeCount = 0,
 }) {
   const upstream = new URL(upstreamBaseUrl);
   let currentBuildId = buildId;
+  let remainingColdResumeFailures = Math.max(0, Number(simulateColdResumeCount) || 0);
   const extensionErrors = [];
 
   const server = http.createServer(async (req, res) => {
@@ -54,6 +57,28 @@ export async function startDropLocalParityProxy({
       }
       res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
       res.end(JSON.stringify({ ok: true, count: extensionErrors.length }));
+      return;
+    }
+    if (reqUrl.pathname === "/dev/trigger-cold-resume" && req.method === "POST") {
+      const count = Number(reqUrl.searchParams.get("count") || 2);
+      remainingColdResumeFailures = Math.max(1, Math.min(10, Number.isFinite(count) ? count : 2));
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: true, remainingColdResumeFailures }));
+      return;
+    }
+
+    // Optional cold-resume fault injection on API read endpoints to verify
+    // `retryReadFetch` recovers without flashing "Failed to fetch".
+    if (
+      remainingColdResumeFailures > 0 &&
+      reqUrl.pathname.startsWith("/api/") &&
+      (req.method === "GET" ||
+        req.method === "HEAD" ||
+        String(req.headers["x-pc-idempotent-read"] || "") !== "")
+    ) {
+      remainingColdResumeFailures--;
+      res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ error: "simulated Drop microVM cold-resume wakeup" }));
       return;
     }
 
@@ -111,6 +136,9 @@ export async function startDropLocalParityProxy({
     port,
     setBuildId(next) {
       currentBuildId = String(next);
+    },
+    triggerColdResume(count = 2) {
+      remainingColdResumeFailures = Math.max(0, count);
     },
     getExtensionErrors() {
       return [...extensionErrors];

@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   EXTENSION_VERSION_HEADER,
   SerializedBatchQueue,
+  SpaDwellCaptureController,
+  TabCaptureStateStore,
   buildIngestHeaders,
+  createPageBridgeClient,
   derivePopupControls,
   extractCleanTextWithEmoji,
   getExtensionVersion,
@@ -11,6 +14,7 @@ import {
   safeRuntimeMessage,
   shouldSkipUnchangedThread,
   startDevHotReloadPolling,
+  updateTabCaptureBadge,
 } from "../src/index";
 
 describe("@pocketcontext/ext-kit", () => {
@@ -166,5 +170,100 @@ describe("@pocketcontext/ext-kit", () => {
       "X-Pulse-Ingest-Token": "pulse_ing_abc",
       [EXTENSION_VERSION_HEADER]: "0.8.0",
     });
+  });
+
+  it("handles passive SPA dwell capture, cancellation on navigate away, and hydration retries", async () => {
+    vi.useFakeTimers();
+    const captured: string[] = [];
+    let attempts = 0;
+    const ctrl = new SpaDwellCaptureController({
+      maxHydrationRetries: 2,
+      retryDelayMs: 500,
+      isVisible: () => true,
+      async onCapture(target, attempt) {
+        attempts = attempt;
+        if (target.key === "v2" && attempt === 1) return "retry";
+        captured.push(target.key);
+        return "captured";
+      },
+    });
+
+    // Quick bounce away before dwell completes -> must NOT capture.
+    ctrl.onRouteChange({ key: "v1", kind: "short", dwellMs: 5000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    ctrl.onRouteChange({ key: "v2", kind: "watch", dwellMs: 2000 });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(captured).toEqual([]); // attempt 1 returned "retry"
+    await vi.advanceTimersByTimeAsync(500);
+    expect(captured).toEqual(["v2"]);
+    expect(attempts).toBe(2);
+    expect(ctrl.hasCaptured("v2")).toBe(true);
+
+    ctrl.dispose();
+    vi.useRealTimers();
+  });
+
+  it("tracks per-tab capture state and updates Stock Apps green ✓ badge", async () => {
+    const store = new TabCaptureStateStore(10);
+    store.set({
+      tabId: 42,
+      status: "captured",
+      entityKey: "vid123",
+      title: "Demo Video",
+      mirrorDeepLink: "#/videos/abc",
+    });
+    expect(store.get(42)?.entityKey).toBe("vid123");
+
+    const calls: string[] = [];
+    await updateTabCaptureBadge(
+      {
+        setBadgeText: ({ tabId, text }) => {
+          calls.push(`text:${tabId}:${text}`);
+        },
+        setBadgeBackgroundColor: ({ tabId, color }) => {
+          calls.push(`bg:${tabId}:${color}`);
+        },
+        setBadgeTextColor: ({ tabId, color }) => {
+          calls.push(`fg:${tabId}:${color}`);
+        },
+      },
+      42,
+      "captured",
+    );
+    expect(calls).toEqual(["text:42:✓", "bg:42:#275d45", "fg:42:#ffffff"]);
+  });
+
+  it("round-trips namespaced MAIN/ISOLATED pageBridge messages safely", async () => {
+    const listeners: ((ev: MessageEvent) => void)[] = [];
+    const fakeWin = {
+      addEventListener: (_: string, fn: (ev: MessageEvent) => void) => listeners.push(fn),
+      removeEventListener: (_: string, fn: (ev: MessageEvent) => void) => {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+      postMessage: (msg: { source: string; requestId: string; kind: string; action: string }) => {
+        if (msg.kind === "request" && msg.action === "get_transcript") {
+          for (const fn of [...listeners]) {
+            fn({
+              source: fakeWin,
+              data: {
+                source: msg.source,
+                requestId: msg.requestId,
+                kind: "response",
+                action: msg.action,
+                payload: { segments: 42 },
+              },
+            } as unknown as MessageEvent);
+          }
+        }
+      },
+    };
+    const client = createPageBridgeClient({
+      namespace: "pc-test-bridge",
+      timeoutMs: 500,
+      win: fakeWin as unknown as Window,
+    });
+    const res = await client.request<undefined, { segments: number }>("get_transcript");
+    expect(res).toEqual({ segments: 42 });
   });
 });

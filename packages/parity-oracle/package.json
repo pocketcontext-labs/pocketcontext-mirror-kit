@@ -6,7 +6,7 @@
     "mirror-oracle": "./src/cli.mjs"
   },
   "scripts": {
-    "typecheck": "node --check src/cli.mjs src/recon.mjs src/dropLocalProxy.mjs src/parityOracle.mjs src/domInvariantAudit.mjs",
+    "typecheck": "node --check src/cli.mjs src/recon.mjs src/dropLocalProxy.mjs src/parityOracle.mjs src/domInvariantAudit.mjs src/syncKit.mjs src/validateLiveApp.mjs src/scaffold.mjs src/catalogSnippet.mjs src/browserDetect.mjs",
     "test": "vitest run"
   },
   "dependencies": {

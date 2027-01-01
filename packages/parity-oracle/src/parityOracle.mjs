@@ -3,26 +3,32 @@ import path from "node:path";
 import { findLocalChromiumExecutable } from "./browserDetect.mjs";
 
 /**
- * Automated Playwright UI + CSP + Browser-History + Visual Parity Oracle.
+ * Automated Playwright UI + CSP + Layout + Browser-History + Visual Parity Oracle.
  *
  * Visits a list of mirror routes (through `dropLocalProxy` or directly) and
- * asserts the exact invariants that caused 105 screenshot turns across
- * Pulse, Wire, and Echo:
+ * asserts the invariants discovered across Pulse, Wire, Echo, Mail, and Tape:
  *   1. Zero `console.error` / `pageerror` exceptions.
  *   2. Zero `securitypolicyviolation` events (catches `data:` blocked by Drop CSP).
- *   3. Zero HTTP >= 400 asset/API responses.
+ *   3. Zero HTTP >= 400 asset/API responses (optional allowlist for fault tests).
  *   4. Zero broken `<img>` elements (`complete && naturalWidth === 0`).
  *   5. Zero leaked raw SVG icon strings (`wds-ic-`, `tail-out ·`) in visible text.
- *   6. Optional hash Back/Forward navigation verification.
- *   7. Optional bottom-anchored scroll verification on chat/thread containers.
- *   8. Captures desktop screenshots to `outDir` for automated visual self-critique.
+ *   6. Zero document-level horizontal overflow (`scrollWidth > innerWidth + 2`)
+ *      and zero Tailwind v4 stripped list markers (`listStyleType === "none"`)
+ *      inside `.pc-prose` / `[data-prose]` containers.
+ *   7. Optional hash Back/Forward navigation verification.
+ *   8. Optional bottom-anchored scroll verification on chat/thread containers.
+ *   9. Optional interactive smoke checks (e.g. clicking Generate Ingest Token).
+ *  10. Captures desktop screenshots to `outDir` for automated visual self-critique.
  */
 export async function runMirrorUiOracle({
   baseUrl,
   routes = ["#/"],
   authBootstrap,
+  interactiveChecks,
   outDir,
   checkBackForward = true,
+  checkHorizontalOverflow = true,
+  checkProseListMarkers = true,
   scrollBottomSelector = null,
   viewport = { width: 1440, height: 900 },
   chromiumLauncher,
@@ -64,6 +70,7 @@ export async function runMirrorUiOracle({
   });
 
   const routeResults = [];
+  const interactiveFailures = [];
   try {
     // Visit root first and run optional auth bootstrap (e.g. localStorage token or login form).
     await page.goto(baseUrl, { waitUntil: "networkidle", timeout: 30_000 });
@@ -89,6 +96,15 @@ export async function runMirrorUiOracle({
         const bodyText = document.body ? document.body.innerText || "" : "";
         const svgLeakMatches = bodyText.match(/\b(wds-ic-[\w-]+|tail-out\s*·|tail-in\s*·)\b/gi) || [];
 
+        const docOverflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+        const strippedProseLists = [];
+        for (const list of document.querySelectorAll(".pc-prose ol, .pc-prose ul, [data-prose] ol, [data-prose] ul")) {
+          const style = getComputedStyle(list);
+          if (style.listStyleType === "none" && list.querySelectorAll("li").length > 0) {
+            strippedProseLists.push(list.tagName.toLowerCase());
+          }
+        }
+
         let scrollAtBottom = null;
         if (scrollSel) {
           const el = document.querySelector(scrollSel);
@@ -105,6 +121,8 @@ export async function runMirrorUiOracle({
           brokenImgs,
           dataUriImgs,
           svgLeakMatches,
+          docOverflowPx,
+          strippedProseLists,
           scrollAtBottom,
           violations,
           textLength: bodyText.trim().length,
@@ -129,6 +147,13 @@ export async function runMirrorUiOracle({
       });
     }
 
+    if (typeof interactiveChecks === "function") {
+      const checkErrors = await interactiveChecks(page, { baseUrl });
+      if (Array.isArray(checkErrors)) {
+        interactiveFailures.push(...checkErrors);
+      }
+    }
+
     let backForwardOk = true;
     if (checkBackForward && routes.length >= 2) {
       const beforeBack = await page.evaluate(() => location.hash);
@@ -150,8 +175,15 @@ export async function runMirrorUiOracle({
       if (r.brokenImgs.length > 0) failures.push(`${r.route}: ${r.brokenImgs.length} broken <img> (naturalWidth=0)`);
       if (r.dataUriImgs.length > 0) failures.push(`${r.route}: ${r.dataUriImgs.length} raw data: URI <img> (blocked by Drop CSP)`);
       if (r.svgLeakMatches.length > 0) failures.push(`${r.route}: leaked SVG icon text: ${r.svgLeakMatches.join(", ")}`);
+      if (checkHorizontalOverflow && r.docOverflowPx > 2) {
+        failures.push(`${r.route}: horizontal overflow detected (${r.docOverflowPx}px wider than viewport)`);
+      }
+      if (checkProseListMarkers && r.strippedProseLists.length > 0) {
+        failures.push(`${r.route}: Tailwind Preflight stripped list markers inside prose (${r.strippedProseLists.join(", ")})`);
+      }
       if (r.scrollAtBottom === false) failures.push(`${r.route}: scroll container not anchored at bottom`);
     }
+    failures.push(...interactiveFailures);
     if (!backForwardOk) failures.push("browser Back/Forward did not restore hash route");
 
     return {
